@@ -21,8 +21,17 @@
   "contributes": {
     "commands": [
       { "command": "rewind.openTrace", "title": "Rewind: Open Trace" },
-      { "command": "rewind.showTimeline", "title": "Rewind: Show Timeline" }
+      { "command": "rewind.showTimeline", "title": "Rewind: Show Timeline" },
+      { "command": "rewind.whyValue", "title": "Rewind: Why is this value?" }
     ],
+    "menus": {
+      "editor/context": [
+        { "command": "rewind.whyValue", "when": "debugType == rewind && debugState == stopped && editorLangId == python", "group": "debug" }
+      ],
+      "debug/variables/context": [
+        { "command": "rewind.whyValue", "when": "debugType == rewind && variableEvaluateNamePresent", "group": "navigation" }
+      ]
+    },
     "breakpoints": [{ "language": "python" }],
     "debuggers": [
       {

@@ -13,24 +13,24 @@ code --extensionDevelopmentPath="$PWD/extension" .
 
 In the Extension Development Host, use **Rewind: Open Trace** to select a SQLite trace. The adapter runs `uv run rewind dap` in the workspace. Set `rewindCommand` to the path of an installed Rewind executable if the workspace does not provide Rewind through uv. Keep the recorded source files at their original paths to see them in the editor.
 
-Save this as `.vscode/launch.json` to make **Rewind: Record invoice** the first launch configuration. Select **Rewind: Replay invoice** to open an existing trace. If VS Code remembers a previous selection, choose **Rewind: Record invoice** in Run and Debug.
+Record the [Click demo](../examples/real/click/README.md) from the workspace root.
+
+```sh
+uv run rewind record --include examples/real/click/click examples/real/click/demo_click.py -o trace.db
+```
+
+Open `trace.db` from the command palette or save this as `.vscode/launch.json`
+and select **Rewind: Replay Click** in Run and Debug.
 
 ```json
 {
   "version": "0.2.0",
   "configurations": [
     {
-      "name": "Rewind: Record invoice",
+      "name": "Rewind: Replay Click",
       "type": "rewind",
       "request": "launch",
-      "program": "${workspaceFolder}/examples/demo/invoice.py",
-      "args": []
-    },
-    {
-      "name": "Rewind: Replay invoice",
-      "type": "rewind",
-      "request": "launch",
-      "trace": "${workspaceFolder}/invoice.db"
+      "trace": "${workspaceFolder}/trace.db"
     }
   ]
 }
@@ -38,6 +38,20 @@ Save this as `.vscode/launch.json` to make **Rewind: Record invoice** the first 
 
 Replay starts at the first recorded step. Set line or conditional breakpoints and use **Step Back** or **Reverse Continue** to move backward. Forward execution reaching the end closes the session. Set a breakpoint at the last line you want to inspect before continuing.
 
-Run **Rewind: Show Timeline** and enter a local or path such as `item.quantity`. Choose **Show timeline** to load value ranges for the invocation at the current stop. Unbound steps are grouped as **not running**. Click a range to jump to its first step, or enter a specific step. **Why this value?** explains the input at the current debug step. Click a node’s step to jump there.
+Select a name or path in the editor, or a row in Variables, and choose
+**Rewind: Why is this value?** from the context menu. The panel shows the
+recorded source and a short chain. Select a card to jump to its line and mark
+it in the editor. Expand **Show details** to see the input tree.
 
-See the [invoice demo](../examples/demo/README.md) for a walkthrough.
+The timeline shows the selected value across the recorded invocation.
+Hover or focus a change marker to see its step and value. Select a marker to
+jump there. Dashed gaps show steps where the value is unavailable.
+
+For Click, break on `return text.strip()` at line 1261 in
+`examples/real/click/click/core.py`. Continue, then explain `text`. The card
+shows the return in `_make_default_short_help` that trimmed the summary.
+For an explanation at a recorded Python return step, enter
+`return` in the same field.
+
+The [Packaging](../examples/real/packaging/README.md) and
+[python-dateutil](../examples/real/dateutil/README.md) demos use the same workflow.

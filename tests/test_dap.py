@@ -181,7 +181,7 @@ def test_variables_evaluation_and_queries(
         ("variables", {"variablesReference": 1}),
         ("evaluate", {"expression": 'box.data["items"]', "frameId": frame}),
         ("variables", {"variablesReference": 2}),
-        ("variables", {"variablesReference": 4, "filter": "named"}),
+        ("variables", {"variablesReference": 6, "filter": "named"}),
         (
             "variables",
             {"variablesReference": 3, "filter": "indexed", "start": 1, "count": 1},
@@ -219,17 +219,23 @@ def test_variables_evaluation_and_queries(
     assert next(var for var in variables if var["name"] == "box")["value"] == (
         "Box(data=dict(...))"
     )
-    assert _response(messages, "evaluate")["body"]["variablesReference"] == items
-    assert (
-        _response(messages, "variables", 1)["body"]["variables"][0][
-            "variablesReference"
-        ]
-        == data
-    )
+    evaluated_items = _response(messages, "evaluate")["body"]["variablesReference"]
+    assert evaluated_items != items
+    (member,) = _response(messages, "variables", 1)["body"]["variables"]
+    assert member["variablesReference"] == 6
+    assert member["evaluateName"] == "box.data"
     (member,) = _response(messages, "variables", 2)["body"]["variables"]
-    assert member["name"] == "'items'" and member["variablesReference"] == items
+    assert member["name"] == "'items'"
+    assert member["evaluateName"] == "box.data['items']"
+    assert member["variablesReference"] == evaluated_items
     (member,) = _response(messages, "variables", 3)["body"]["variables"]
-    assert member == {"name": "1", "value": "8", "type": "int", "variablesReference": 0}
+    assert member == {
+        "name": "1",
+        "value": "8",
+        "type": "int",
+        "variablesReference": 0,
+        "evaluateName": "items[1]",
+    }
     assert _response(messages, "evaluate", 1)["body"]["result"] == "7"
     assert not _response(messages, "evaluate", 2)["success"]
     changes = _response(messages, "rewind/history")["body"]["changes"]
@@ -285,6 +291,42 @@ def test_dataclass_summary_is_bounded_and_expandable(tmp_path: Path) -> None:
     assert attributes["plan"] == "'annual'"
     assert attributes["quantity"] == "3"
     assert attributes["description"].startswith("'xxx")
+
+
+def test_why_can_explain_a_variable_from_the_selected_caller(tmp_path: Path) -> None:
+    script = tmp_path / "target.py"
+    script.write_text(
+        "def inner():\n    value = 99\n    return value\nvalue = 4\ninner()\n",
+        encoding="utf-8",
+    )
+    database = tmp_path / "trace.db"
+    _record_script(script, [str(script)], TraceWriter(database, script))
+    with closing(open_trace(database)) as connection:
+        trace = TraceReader(connection)
+        (step,) = trace.line_steps(str(script), 3)
+        caller = trace.position(trace.bounds()[0]).frame_id
+    messages = _serve(
+        ("initialize", {}),
+        ("launch", {"trace": str(database)}),
+        ("goto", {"targetId": step}),
+        ("scopes", {"frameId": caller}),
+        ("variables", {"variablesReference": 1}),
+        ("rewind/why", {"expression": "value", "variablesReference": 1}),
+        ("rewind/why", {"expression": "value"}),
+    )
+    variable = next(
+        item
+        for item in _response(messages, "variables")["body"]["variables"]
+        if item["name"] == "value"
+    )
+    assert variable["evaluateName"] == "value"
+    tree = _response(messages, "rewind/why")["body"]["tree"]
+    assert tree["observed_frame"] == caller
+    assert tree["value"]["value"]["repr"] == "4"
+    assert (
+        _response(messages, "rewind/why", 1)["body"]["tree"]["value"]["value"]["repr"]
+        == "99"
+    )
 
 
 def test_malformed_requests_and_program_launch_on_stdio(tmp_path: Path) -> None:

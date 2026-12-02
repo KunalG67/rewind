@@ -1,3 +1,4 @@
+import ast
 import json
 import sqlite3
 import subprocess
@@ -287,13 +288,15 @@ class _Adapter:
         raise ValueError(f"No active frame {frame_id}")
 
     def _scopes(self, args: _Fields) -> _Fields:
-        locals_ = self._frame(args)["locals"]
+        frame = self._frame(args)
         return {
             "scopes": [
                 {
                     "name": "Locals",
                     "presentationHint": "locals",
-                    "variablesReference": self._variables.scope(locals_),
+                    "variablesReference": self._variables.scope(
+                        frame["locals"], frame["frame_id"]
+                    ),
                     "expensive": False,
                 }
             ]
@@ -316,8 +319,11 @@ class _Adapter:
     def _evaluate(self, args: _Fields) -> _Fields:
         expression = parse_access(_text(args, "expression"))
         objects = self.state["objects"]
-        value = resolve_value(expression, self._frame(args)["locals"], objects)
-        result = self._variables.describe(value, objects)
+        frame = self._frame(args)
+        value = resolve_value(expression, frame["locals"], objects)
+        result = self._variables.describe(
+            value, objects, (frame["frame_id"], ast.unparse(expression))
+        )
         result["result"] = result.pop("value")
         return result
 
@@ -414,7 +420,15 @@ class _Adapter:
         step = _integer(args, "step", default=self.nav.position.step, minimum=1)
         depth = _integer(args, "depth") if "depth" in args else None
         serialized = _boolean(args, "serialized", default=False)
-        tree = DataFlow(self.connection).explain(_text(args, "expression"), step, depth)
+        frame_id = None
+        if "variablesReference" in args:
+            reference = _integer(args, "variablesReference", minimum=1)
+            frame_id = self._variables.frame_id(reference)
+            if frame_id is None:
+                raise ValueError("Select a variable at the current stop")
+        tree = DataFlow(self.connection).explain(
+            _text(args, "expression"), step, depth, frame_id=frame_id
+        )
         payload = render_tree(tree, as_json=True)
         # The webview can parse trees deeper than Python's JSON recursion limit.
         return {"tree": payload if serialized else json.loads(payload)}
