@@ -1,0 +1,78 @@
+{
+  "name": "rewind",
+  "displayName": "Rewind",
+  "description": "Replay recorded Python execution in VS Code.",
+  "version": "0.1.0",
+  "publisher": "rewind",
+  "engines": { "vscode": "^1.90.0" },
+  "categories": ["Debuggers"],
+  "main": "./dist/extension.js",
+  "activationEvents": ["onDebug:rewind"],
+  "capabilities": { "untrustedWorkspaces": { "supported": false } },
+  "scripts": {
+    "build": "tsc -p .",
+    "check": "tsc -p . --noEmit && node --test tests/panel.test.cjs"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "@types/vscode": "~1.90.0",
+    "typescript": "~5.9.0"
+  },
+  "contributes": {
+    "commands": [
+      { "command": "rewind.openTrace", "title": "Rewind: Open Trace" },
+      { "command": "rewind.showTimeline", "title": "Rewind: Show Timeline" }
+    ],
+    "breakpoints": [{ "language": "python" }],
+    "debuggers": [
+      {
+        "type": "rewind",
+        "label": "Rewind",
+        "languages": ["python"],
+        "configurationAttributes": {
+          "launch": {
+            "properties": {
+              "trace": { "type": "string", "description": "Path to an existing Rewind trace." },
+              "program": { "type": "string", "description": "Python script to record before replay." },
+              "args": { "type": "array", "items": { "type": "string" }, "default": [] },
+              "cwd": { "type": "string", "description": "Working directory for the adapter and recording." },
+              "rewindCommand": { "type": "string", "description": "Path to an installed rewind executable. Defaults to uv run rewind." }
+            },
+            "oneOf": [
+              { "required": ["trace"], "not": { "required": ["program"] } },
+              { "required": ["program"], "not": { "required": ["trace"] } }
+            ]
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "rewind",
+            "request": "launch",
+            "name": "Rewind: Record current file",
+            "program": "${file}",
+            "args": []
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Rewind: Record current file",
+            "description": "Record the active Python file and open it for replay.",
+            "body": {
+              "type": "rewind", "request": "launch", "name": "Rewind: Record current file",
+              "program": "^\"\\${file}\"",
+              "args": []
+            }
+          },
+          {
+            "label": "Rewind: Replay a trace",
+            "description": "Debug an existing SQLite trace.",
+            "body": {
+              "type": "rewind", "request": "launch", "name": "Rewind: Replay a trace",
+              "trace": "^\"\\${workspaceFolder}/trace.db\""
+            }
+          }
+        ]
+      }
+    ]
+  }
+}
