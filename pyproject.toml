@@ -1,0 +1,35 @@
+[project]
+name = "rewind"
+version = "0.1.0"
+description = "Record and inspect Python execution with reverse stepping and value tracing."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
+
+[project.urls]
+Repository = "https://github.com/KunalG67/rewind"
+Issues = "https://github.com/KunalG67/rewind/issues"
+
+[project.scripts]
+rewind = "rewind.cli:main"
+
+[dependency-groups]
+dev = ["mypy", "pytest", "ruff"]
+
+[build-system]
+requires = ["uv_build>=0.12.8,<0.13"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+extend-exclude = [".pytest_cache", ".pytest_tmp*"]
+
+[tool.ruff.lint]
+extend-select = ["I"]
+
+[tool.mypy]
+strict = true
+files = ["src", "tests", "examples", "benchmarks"]

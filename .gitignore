@@ -1,0 +1,15 @@
+*.db
+*.db-journal
+*.db-shm
+*.db-wal
+__pycache__/
+*.py[cod]
+/.venv/
+/.mypy_cache/
+/.pytest_cache/
+/.pytest_tmp*/
+/.ruff_cache/
+/build/
+/dist/
+/extension/dist/
+/extension/node_modules/
