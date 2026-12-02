@@ -25,7 +25,7 @@ build-backend = "uv_build"
 testpaths = ["tests"]
 
 [tool.ruff]
-extend-exclude = [".pytest_cache", ".pytest_tmp*"]
+extend-exclude = [".pytest_cache", ".pytest_tmp*", "examples/real/*/click", "examples/real/*/dateutil", "examples/real/*/packaging"]
 
 [tool.ruff.lint]
 extend-select = ["I"]
@@ -33,3 +33,9 @@ extend-select = ["I"]
 [tool.mypy]
 strict = true
 files = ["src", "tests", "examples", "benchmarks"]
+exclude = '^examples/real/[^/]+/(click|dateutil|packaging)/'
+mypy_path = "examples/real/click,examples/real/dateutil,examples/real/packaging"
+
+[[tool.mypy.overrides]]
+module = ["click.*", "dateutil.*", "packaging.*"]
+follow_imports = "silent"

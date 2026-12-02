@@ -18,6 +18,7 @@ from rewind.storage.state import open_trace
 from rewind.storage.trace import TraceWriter
 
 _EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+_INVOICE = Path(__file__).with_name("fixtures") / "invoice.py"
 _REWIND = Path(sys.executable).with_name("rewind.exe" if os.name == "nt" else "rewind")
 
 
@@ -220,7 +221,7 @@ def test_wrong_total_reaches_fault_three_calls_deep(tmp_path: Path) -> None:
 def test_invoice_explanation_marks_key_steps_and_collapses_literals(
     tmp_path: Path,
 ) -> None:
-    with _record(tmp_path, _EXAMPLES / "demo" / "invoice.py") as (flow, database, _):
+    with _record(tmp_path, _INVOICE) as (flow, database, _):
         tree = flow.explain("units", 40)
         assert [node.expression for node in _nodes(tree) if node.kind != "input"] == [
             "units",
@@ -252,9 +253,7 @@ def test_invoice_explanation_marks_key_steps_and_collapses_literals(
         ]
 
         assignment = "units = item.quantity - 1"
-        lines = (
-            (_EXAMPLES / "demo" / "invoice.py").read_text(encoding="utf-8").splitlines()
-        )
+        lines = _INVOICE.read_text(encoding="utf-8").splitlines()
         number = next(
             index
             for index, source in enumerate(lines, 1)

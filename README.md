@@ -10,13 +10,14 @@ From the repository root, with uv and Python 3.12 or newer:
 
 ```sh
 uv sync
-uv run rewind record examples/demo/invoice.py -o trace.db
+uv run rewind record --include examples/real/click/click examples/real/click/demo_click.py -o trace.db
 uv run rewind replay trace.db
 ```
 
-The demo records an invoice total of 3,400 cents instead of 4,600. In replay, type
-`help` for commands. Type `c` to reach the end of the trace and `why total` to
-inspect the calculation.
+The Click demo prints `Weigh apples vs.` in the group help instead of
+`Weigh apples vs. pears.` Follow the [Click walkthrough](examples/real/click/README.md)
+to trace the summary. The other demos cover a [lockfile filename](examples/real/packaging/README.md)
+and a [leap-year calculation](examples/real/dateutil/README.md).
 
 To open the trace in VS Code, build and launch the extension from the repository:
 
@@ -30,7 +31,7 @@ code --extensionDevelopmentPath="$PWD/extension" .
 
 In the Extension Development Host, run **Rewind: Open Trace** and select
 `trace.db`. Keep the source files at their recorded paths. See the
-[VS Code setup](docs/vscode.md) and [invoice walkthrough](examples/demo/README.md).
+[VS Code setup](docs/vscode.md).
 
 ## Features
 
