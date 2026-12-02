@@ -30,8 +30,10 @@ def render_tree(tree: Explanation, *, as_json: bool = False) -> str:
             data = {
                 key.name: getattr(item, key.name)
                 for key in fields(Explanation)
-                if key.name not in {"children", "value", "literal_size"}
+                if key.name not in {"children", "value", "literal_size", "context_only"}
             }
+            if item.context_only:
+                data["context_only"] = True
             data["value"] = None if item.value is None else asdict(item.value)
             data["literal_count"] = item.literal_count
             parts.append(json.dumps(data)[:-1] + ', "children": [')

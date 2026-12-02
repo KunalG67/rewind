@@ -3,6 +3,7 @@ import sqlite3
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache, partial
+from types import MethodDescriptorType
 from typing import Literal, cast
 
 from rewind.dataflow.source import Source, last_write_line, root_name, span, unpack
@@ -44,6 +45,7 @@ class Explanation:
     children: list["Explanation"] = field(default_factory=list)
     kind: Literal["input", "write", "call"] = "input"
     literal_size: int = 1
+    context_only: bool = False
 
     @property
     def literal_count(self) -> int:
@@ -82,7 +84,12 @@ class DataFlow:
         self._reader = TraceReader(connection)
 
     def explain(
-        self, name_or_path: str, step: int, depth: int | None = None
+        self,
+        name_or_path: str,
+        step: int,
+        depth: int | None = None,
+        *,
+        frame_id: int | None = None,
     ) -> Explanation:
         """Walk the recorded data dependencies of a local or path."""
         if depth is not None and depth < 0:
@@ -92,7 +99,7 @@ class DataFlow:
         walk = _Walk(self._connection, self._queries, self._reader)
         position = self._reader.position(step)
         return walk.run(
-            parse_path(name_or_path)[1], _Read(position, position.frame_id, step), depth
+            name_or_path, _Read(position, frame_id or position.frame_id, step), depth
         )
 
 
@@ -116,8 +123,19 @@ class _Walk:
         self.seen: dict[tuple[int, int, str], int] = {}
         self.node_id = 0
 
-    def run(self, expression: ast.expr, read: _Read, depth: int | None) -> Explanation:
-        result = self.access(expression, read, depth)
+    def run(self, expression: str, read: _Read, depth: int | None) -> Explanation:
+        if expression.strip() == "return":
+            position = read.position
+            call = self.invocation(read.frame)
+            if (
+                call is None
+                or position.event_type != "PY_RETURN"
+                or call.exit != position.step
+            ):
+                raise ValueError("Select a recorded Python return step")
+            result = self.return_node("return", call, read, depth)
+        else:
+            result = self.access(parse_path(expression)[1], read, depth)
         while self.pending:
             self.pending.pop()()
         return result
@@ -293,13 +311,15 @@ class _Walk:
 
     def before_statement(self, read: _Read, statement: ast.stmt) -> _Read:
         position = read.position
-        while position.line_number != statement.lineno:
+        end = last_write_line(statement)
+        if end == statement.lineno:
+            return read
+        while True:
             previous = self.previous_line(read.frame, position.step)
             if (
                 previous is None
-                or not statement.lineno
-                <= previous.line_number
-                <= last_write_line(statement)
+                or not statement.lineno <= previous.line_number <= end
+                or previous.line_number == position.line_number == statement.lineno
             ):
                 break
             position = previous
@@ -329,7 +349,7 @@ class _Walk:
                     target
                     for target in targets
                     if isinstance(target, (ast.Attribute, ast.Subscript, ast.Name))
-                    and self.mutates(target, expression, read, node.observed_frame)
+                    and self.mutates(target, expression, read, node)
                 ]
                 if len(candidates) != 1:
                     raise ValueError(
@@ -342,7 +362,14 @@ class _Walk:
                     if isinstance(target, (ast.Attribute, ast.Subscript))
                     else target
                 )
-                node.children.extend(self.inputs(prior, read, depth))
+                if not (
+                    isinstance(target, ast.Attribute)
+                    and isinstance(expression, ast.Attribute)
+                    and target.attr == expression.attr
+                    and not isinstance(statement, ast.AugAssign)
+                    and self.same_object(target.value, expression.value, read, node)
+                ):
+                    node.children.extend(self.inputs(prior, read, depth))
                 if isinstance(target, ast.Subscript):
                     node.children.extend(self.inputs(target.slice, read, depth))
             else:
@@ -380,7 +407,41 @@ class _Walk:
                 or isinstance(statement, ast.AugAssign)
             ):
                 node.kind = "write"
-            node.children.extend(self.inputs(rhs, read, depth, result=whole_result))
+            operands = self.inputs(rhs, read, depth, result=whole_result)
+            if (
+                isinstance(statement, ast.AugAssign)
+                and isinstance(statement.op, ast.Add)
+                and not origin.mutation
+                and len(node.children) == len(operands) == 1
+                and (prior_value := node.children[0].value) is not None
+                and prior_value.value == {"type": "int", "repr": "0"}
+                and (increment := operands[0].value) is not None
+                and increment.value.get("type") == "int"
+                and node.value is not None
+                and node.value.value == increment.value
+            ):
+                node.children[0].context_only = True
+            node.children.extend(operands)
+        elif isinstance(statement, (ast.If, ast.While)) and not origin.mutation:
+            assignments = [
+                part.value
+                for part in ast.walk(statement.test)
+                if isinstance(part, ast.NamedExpr)
+                and isinstance(part.target, ast.Name)
+                and part.target.id == root
+            ]
+            if len(assignments) != 1:
+                raise ValueError("No unique named expression on the writer line")
+            rhs = _replace_root(expression, assignments[0])
+            node.kind = "write"
+            node.children.extend(
+                self.inputs(
+                    rhs,
+                    read,
+                    depth,
+                    result=node.value if isinstance(expression, ast.Name) else None,
+                )
+            )
         elif (
             isinstance(statement, (ast.For, ast.AsyncFor))
             and root is not None
@@ -439,9 +500,7 @@ class _Walk:
             if (
                 receiver is not None
                 and root_name(receiver) is not None
-                and self.mutates(
-                    receiver, expression, read, node.observed_frame, receiver=True
-                )
+                and self.mutates(receiver, expression, read, node, receiver=True)
                 and self.builtin_mutator(call, receiver, read)
             ):
                 node.children.extend(self.inputs(receiver, read, depth))
@@ -482,7 +541,7 @@ class _Walk:
         target: ast.expr,
         expression: ast.expr,
         read: _Read,
-        observed_frame: int,
+        node: Explanation,
         *,
         receiver: bool = False,
     ) -> bool:
@@ -496,13 +555,32 @@ class _Walk:
         )
         try:
             aliased = self.resolve(base, read).value.get("object_id")
-            observed = self.resolve(
-                ast.Name(id=root, ctx=ast.Load()),
-                _Read(read.position, observed_frame, read.through),
-            )
+            observed = self.observed_value(ast.Name(id=root, ctx=ast.Load()), node)
         except EXPRESSION_ERRORS:
             return False
         return isinstance(aliased, int) and aliased in observed.objects
+
+    def same_object(
+        self, target: ast.expr, expression: ast.expr, read: _Read, node: Explanation
+    ) -> bool:
+        try:
+            object_id = self.resolve(target, read).value.get("object_id")
+            return isinstance(object_id, int) and (
+                object_id
+                == self.observed_value(expression, node).value.get("object_id")
+            )
+        except EXPRESSION_ERRORS:
+            return False
+
+    def observed_value(self, expression: ast.expr, node: Explanation) -> RecordedValue:
+        return self.resolve(
+            expression,
+            _Read(
+                self.reader.position(node.observed_step),
+                node.observed_frame,
+                node.observed_step,
+            ),
+        )
 
     def inputs(
         self,
@@ -513,7 +591,12 @@ class _Walk:
         scoped: frozenset[str] = frozenset(),
         result: RecordedValue | None = None,
     ) -> list[Explanation]:
-        if isinstance(expr, ast.Constant):
+        if isinstance(expr, ast.Constant) or (
+            isinstance(expr, ast.UnaryOp)
+            and isinstance(expr.op, (ast.UAdd, ast.USub))
+            and isinstance(expr.operand, ast.Constant)
+            and type(expr.operand.value) in {int, float, complex}
+        ):
             return [self.leaf(ast.unparse(expr), read, self.resolve(expr, read), depth)]
         if isinstance(expr, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
             try:
@@ -552,6 +635,27 @@ class _Walk:
                         "Comprehension-local reads are unavailable before the write",
                     )
                 ]
+            if isinstance(expr, ast.Attribute) and hasattr(expr, "lineno"):
+                calls = [
+                    call
+                    for call in self.direct_calls(read)
+                    if call.coordinates == span(expr)
+                    and self.reader.position(call.entry).function_name == expr.attr
+                ]
+                if len(calls) == 1:
+                    return [self.return_node(ast.unparse(expr), calls[0], read, depth)]
+            if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Slice):
+                return [
+                    node
+                    for part in (
+                        expr.value,
+                        expr.slice.lower,
+                        expr.slice.upper,
+                        expr.slice.step,
+                    )
+                    if part is not None
+                    for node in self.inputs(part, read, depth, scoped=scoped)
+                ]
             inputs = [self.access(expr, read, depth)]
             path: ast.expr = expr
             while isinstance(path, (ast.Attribute, ast.Subscript)):
@@ -563,6 +667,8 @@ class _Walk:
             return inputs
         if isinstance(expr, ast.Call):
             return [self.call_node(expr, read, depth, scoped, result)]
+        if isinstance(expr, ast.BoolOp):
+            return self.bool_inputs(expr, read, depth, scoped, result)
         if isinstance(
             expr, (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
         ):
@@ -608,7 +714,7 @@ class _Walk:
             for element in elements:
                 inputs.extend(self.inputs(element, read, depth, scoped=scoped))
             return inputs
-        if isinstance(expr, (ast.BoolOp, ast.IfExp, ast.Lambda, ast.NamedExpr)):
+        if isinstance(expr, (ast.IfExp, ast.Lambda, ast.NamedExpr)):
             return [
                 self.unresolved(
                     ast.unparse(expr),
@@ -617,14 +723,7 @@ class _Walk:
                 )
             ]
         if isinstance(expr, (ast.Attribute, ast.Subscript)):
-            dependencies = [
-                self.unresolved(
-                    ast.unparse(expr),
-                    read,
-                    "The receiver is a computed value with no recorded binding",
-                ),
-                *self.inputs(expr.value, read, depth, scoped=scoped),
-            ]
+            dependencies = self.inputs(expr.value, read, depth, scoped=scoped)
             if isinstance(expr, ast.Subscript):
                 dependencies.extend(self.inputs(expr.slice, read, depth, scoped=scoped))
             return dependencies
@@ -639,6 +738,40 @@ class _Walk:
                 ast.unparse(expr), read, "No recorded inputs for this expression"
             )
         ]
+
+    def bool_inputs(
+        self,
+        expr: ast.BoolOp,
+        read: _Read,
+        depth: int | None,
+        scoped: frozenset[str],
+        result: RecordedValue | None,
+    ) -> list[Explanation]:
+        nodes: list[Explanation] = []
+        for index, operand in enumerate(expr.values):
+            last = index == len(expr.values) - 1
+            parts = self.inputs(
+                operand, read, depth, scoped=scoped, result=result if last else None
+            )
+            nodes.extend(parts)
+            if last:
+                break
+            value = parts[0].value if len(parts) == 1 else None
+            truth = None if value is None else _recorded_truth(value)
+            if truth is None:
+                nodes.append(
+                    self.unresolved(
+                        ast.unparse(expr),
+                        read,
+                        "Cannot verify which remaining operands ran",
+                    )
+                )
+                break
+            if truth == isinstance(expr.op, ast.Or):
+                break
+            for part in parts:
+                part.context_only = True
+        return nodes
 
     def leaf(
         self, text: str, read: _Read, value: RecordedValue, depth: int | None
@@ -749,7 +882,28 @@ class _Walk:
             node.kind = "input"
             if depth != 0:
                 node.status, node.reason = None, None
+        elif not calls and depth != 0 and self.native_method(expr, read):
+            node.status, node.reason = "built-in", None
         return node
+
+    def native_method(self, call: ast.Call, read: _Read) -> bool:
+        method = call.func
+        if not isinstance(method, ast.Attribute):
+            return False
+        try:
+            receiver = self.resolve(method.value, read)
+        except EXPRESSION_ERRORS:
+            return False
+        object_id = receiver.value.get("object_id")
+        name = (
+            receiver.objects[object_id]["type"]
+            if isinstance(object_id, int)
+            else receiver.value.get("type")
+        )
+        if not isinstance(name, str):
+            return False
+        builtin = {"str": str, "dict": dict}.get(name)
+        return isinstance(getattr(builtin, method.attr, None), MethodDescriptorType)
 
     def dict_view(self, call: ast.Call, read: _Read) -> bool:
         method = call.func
@@ -1026,21 +1180,33 @@ class _Walk:
         call = self.invocation(position.frame_id)
         name = root_name(expression)
         if call is None or call.caller is None or call.coordinates is None:
-            node.status = "program_start" if position.step == 1 else "unresolved"
+            node.status = (
+                "program_start" if position.step == 1 else "recording_boundary"
+            )
             node.reason = "No direct recorded caller for this frame"
             return
         caller = self.reader.position(call.caller)
         read = _Read(caller, caller.frame_id, call.entry)
         try:
-            source = self.source(caller.filename).calls.get(call.coordinates)
+            source = self.source(caller.filename)
             if name is None or name not in call.arguments:
                 raise ValueError(
                     "The invocation has no matching recorded argument expression"
                 )
-            if source is not None:
-                argument = self.argument(source, name, call, read)
+            if call_expr := source.calls.get(call.coordinates):
+                argument = self.argument(call_expr, name, call, read)
+            elif (
+                (attribute := source.attributes.get(call.coordinates)) is not None
+                and position.function_name == attribute.attr
+                and name == next(iter(call.arguments))
+            ):
+                argument = attribute.value
+                if self.resolve(argument, read).value != call.arguments[name]:
+                    raise ValueError(
+                        "The recorded receiver differs from the attribute receiver"
+                    )
             else:
-                statement = self.source(caller.filename).statement(caller.line_number)
+                statement = source.statement(caller.line_number)
                 if (
                     position.function_name not in {"__enter__", "__aenter__"}
                     or not isinstance(statement, (ast.With, ast.AsyncWith))
@@ -1090,7 +1256,7 @@ class _Walk:
                 receiver = None
             if (
                 receiver is not None
-                and "object_id" in receiver
+                and ("object_id" in receiver or receiver.get("type") == "type")
                 and receiver == call.arguments[names[0]]
             ):
                 shifts.append((1, source.func.value))
@@ -1133,6 +1299,17 @@ class _Walk:
 
 def _arguments(call: ast.Call) -> list[ast.expr]:
     return [*call.args, *(keyword.value for keyword in call.keywords)]
+
+
+def _recorded_truth(value: RecordedValue) -> bool | None:
+    raw = value.value
+    if "object_id" in raw:
+        return None
+    try:
+        parsed = ast.literal_eval(raw["repr"])
+    except (SyntaxError, ValueError):
+        return None
+    return bool(parsed) if type(parsed).__name__ == raw["type"] else None
 
 
 def _replace_root(path: ast.expr, value: ast.expr) -> ast.expr:

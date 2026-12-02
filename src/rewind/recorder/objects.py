@@ -195,24 +195,44 @@ def _mutable_shape(value: object) -> tuple[_Kind, dict[object, object] | None] |
         return None
     else:
         kind = "instance"
-    attributes = _instance_dict(value)
+    attributes = _instance_fields(value)
     if kind == "instance" and attributes is None:
         return None
     return kind, attributes
 
 
-def _instance_dict(value: object) -> dict[object, object] | None:
+def _instance_fields(value: object) -> dict[object, object] | None:
     # Inspect actual storage without invoking a user-defined property or __getattribute__.
+    fields: dict[object, object] | None = None
+    slots: set[str] = set()
     for cls in type.__getattribute__(type(value), "__mro__"):
-        descriptor = type.__getattribute__(cls, "__dict__").get("__dict__")
+        namespace = type.__getattribute__(cls, "__dict__")
+        if "__slots__" in namespace:
+            for name, member in namespace.items():
+                if not isinstance(member, MemberDescriptorType) or name in slots | {
+                    "__dict__",
+                    "__weakref__",
+                }:
+                    continue
+                slots.add(name)
+                if fields is None:
+                    fields = {}
+                try:
+                    fields[name] = member.__get__(value)
+                except AttributeError:
+                    pass
+        descriptor = namespace.get("__dict__")
         if isinstance(descriptor, (GetSetDescriptorType, MemberDescriptorType)):
             try:
-                namespace = descriptor.__get__(value)
+                dictionary = descriptor.__get__(value)
             except AttributeError:
                 continue
-            if isinstance(namespace, dict):
-                return namespace
-    return None
+            if isinstance(dictionary, dict):
+                if fields is None:
+                    fields = dictionary
+                else:
+                    fields = {**dictionary, **fields}
+    return fields
 
 
 def _type_name(value: object) -> str:

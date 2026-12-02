@@ -272,6 +272,101 @@ def test_invoice_explanation_marks_key_steps_and_collapses_literals(
         )
 
 
+@pytest.mark.parametrize(
+    ("library", "function", "stop_line", "expression", "output", "cause"),
+    [
+        (
+            "click",
+            "get_short_help_str",
+            1261,
+            "text",
+            "weigh  Weigh apples vs.",
+            'return " ".join(words[: i + 1])',
+        ),
+        (
+            "packaging",
+            "filename",
+            431,
+            "filename",
+            "is not consistent with package name",
+            'return path.rsplit("/", 1)[-1]',
+        ),
+        ("dateutil", "__add__", 385, "days", "2024-12-30", "self.leapdays = -1"),
+    ],
+)
+def test_real_demo_explains_the_root_cause(
+    tmp_path: Path,
+    library: str,
+    function: str,
+    stop_line: int,
+    expression: str,
+    output: str,
+    cause: str,
+) -> None:
+    folder = _EXAMPLES / "real" / library
+    package = folder / library
+    database = tmp_path / f"{library}.db"
+    result = subprocess.run(
+        [
+            _REWIND,
+            "record",
+            "--include",
+            package,
+            folder / f"demo_{library}.py",
+            "-o",
+            database,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert output in result.stdout
+    with closing(open_trace(database)) as connection:
+        assert all(
+            Path(filename).is_relative_to(package)
+            for (filename,) in connection.execute("SELECT DISTINCT filename FROM steps")
+        )
+        (step,) = connection.execute(
+            """SELECT MIN(step) FROM steps
+            WHERE function_name = ? AND line_number = ? AND event_type = 'LINE'""",
+            (function, stop_line),
+        ).fetchone()
+        flow = DataFlow(connection)
+        tree = flow.explain(expression, step)
+        producer = next(child for child in tree.children if child.source == cause)
+        assert producer.kind in {"call", "write"}
+        assert producer.status is None
+        assert {node.reason for node in _nodes(producer)}.isdisjoint(
+            {
+                "Unsupported expression: Slice",
+                "The receiver is a computed value with no recorded binding",
+                "The mutated object could not be linked to a unique assignment target",
+            }
+        )
+        if library == "packaging":
+            assert tree.children[0].context_only
+            assert not any(
+                node.expression == "_url_name(self.url)" for node in _nodes(tree)
+            )
+            assert {
+                node.expression for node in _nodes(tree) if node.status == "unresolved"
+            } <= {"NormalizedName(name)"}
+            (consumer,) = connection.execute(
+                "SELECT MIN(step) FROM steps WHERE function_name = '_from_dict' AND line_number = 547"
+            ).fetchone()
+            assert any(
+                node.source == cause for node in _nodes(flow.explain("name", consumer))
+            )
+        if library == "dateutil":
+            assert tree.children[0].context_only
+            (returned,) = connection.execute(
+                "SELECT MAX(step) FROM steps WHERE function_name = '__radd__' AND event_type = 'PY_RETURN'"
+            ).fetchone()
+            returned_tree = flow.explain("return", returned)
+            assert _repr(returned_tree) == "datetime.date(2024, 12, 30)"
+            assert any(node.source == cause for node in _nodes(returned_tree))
+
+
 def test_constructor_links_recorded_initializer_and_its_arguments(
     tmp_path: Path,
 ) -> None:

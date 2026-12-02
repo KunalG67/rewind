@@ -14,6 +14,8 @@ type WriteStatement = (
     | ast.AsyncWith
     | ast.Expr
     | ast.Return
+    | ast.If
+    | ast.While
 )
 _WRITES = (
     ast.Assign,
@@ -25,6 +27,8 @@ _WRITES = (
     ast.AsyncWith,
     ast.Expr,
     ast.Return,
+    ast.If,
+    ast.While,
 )
 
 
@@ -35,6 +39,7 @@ class Source:
     lines: list[str]
     writes: list[WriteStatement]
     calls: dict[SourceSpan, ast.Call]
+    attributes: dict[SourceSpan, ast.Attribute]
 
     @classmethod
     def read(cls, filename: str) -> "Source":
@@ -44,8 +49,19 @@ class Source:
         nodes = list(ast.walk(ast.parse(text, filename=filename)))
         return cls(
             text.splitlines(),
-            [node for node in nodes if isinstance(node, _WRITES)],
+            [
+                node
+                for node in nodes
+                if isinstance(node, _WRITES)
+                and (
+                    not isinstance(node, (ast.If, ast.While))
+                    or any(
+                        isinstance(part, ast.NamedExpr) for part in ast.walk(node.test)
+                    )
+                )
+            ],
             {span(node): node for node in nodes if isinstance(node, ast.Call)},
+            {span(node): node for node in nodes if isinstance(node, ast.Attribute)},
         )
 
     def statement(self, line: int) -> WriteStatement:
@@ -66,6 +82,8 @@ def last_write_line(node: ast.stmt) -> int:
     """Return the end of a write statement or a compound statement's header."""
     if isinstance(node, (ast.For, ast.AsyncFor, ast.With, ast.AsyncWith)):
         return max(node.lineno, node.body[0].lineno - 1)
+    if isinstance(node, (ast.If, ast.While)):
+        return node.test.end_lineno or node.lineno
     return node.end_lineno or node.lineno
 
 

@@ -74,7 +74,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         "why", help="Explain a value's recorded data dependencies"
     )
     why.add_argument("database", type=Path, metavar="trace.db")
-    why.add_argument("expression")
+    why.add_argument(
+        "expression", help="Local name, path, or 'return' at a return step"
+    )
     why.add_argument("--step", type=int, required=True)
     why.add_argument("--depth", type=int)
     why.add_argument("--json", action="store_true")

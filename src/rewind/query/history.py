@@ -204,10 +204,22 @@ class TraceQueries:
             return None
         if object_id is not None:
             ids = self._descendants({object_id})
-            for changed, origin in self._versions(ids, start, step, reverse=True):
-                if self._snapshot(raw, changed - 1, root, path) != self._snapshot(
-                    raw, changed, root, path
-                ):
+            lower = start
+            if (
+                not isinstance(path, ast.Name)
+                and self._reader.position(start).event_type == "PY_START"
+            ):
+                lower = 1
+            for changed, origin in self._versions(ids, lower, step, reverse=True):
+                before = self._snapshot(raw, changed - 1, root, path)
+                after = self._snapshot(raw, changed, root, path)
+                if before == after:
+                    continue
+                if changed < start and before is None:
+                    previous = self._snapshot(raw, changed - 1, root, None)
+                    if previous is None or object_id not in previous.objects:
+                        continue
+                if after is not None:
                     return WriteOrigin(self._reader.position(origin), changed, True)
         return WriteOrigin(self._reader.position(writer), start, False)
 
